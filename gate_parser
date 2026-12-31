@@ -1,0 +1,287 @@
+<!doctype html>
+<html>
+<head>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+  :root{font-family:system-ui,-apple-system,Segoe UI,Roboto,"Helvetica Neue",Arial}
+  html,body{height:100%;margin:0;background:#f6f7f8;color:#111}
+  .wrap{box-sizing:border-box;padding:18px;display:flex;flex-direction:column;gap:12px;height:100%}
+  textarea{flex:1;min-height:160px;width:100%;resize:none;padding:12px;border-radius:8px;border:1px solid #ddd;background:#fff;font-family:monospace}
+  .row{display:flex;gap:8px}
+  button{flex:1;padding:12px;border-radius:8px;border:0;background:#0b84ff;color:#fff;font-weight:600}
+  button.secondary{background:#e6e9ee;color:#111}
+  a.download{display:inline-block;padding:8px 10px;border-radius:8px;background:#14a37f;color:#fff;text-decoration:none;font-weight:600}
+  .small{font-size:13px;color:#555}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="row">
+    <button id="run">Generate</button>
+    <button id="copy" class="secondary">Copy</button>
+    <button id="zip" class="secondary" disabled>Download ZIP</button>
+  </div>
+  <textarea id="out" readonly aria-label="Output JSON"></textarea>
+  <div class="row" id="files"></div>
+  <div class="small">Reads /main.json and each <number>.json. Only first stop with name "Union" is used. Output grouped by thousands: 1000→line1, 2000→line2, ...</div>
+</div>
+<script type="module">
+/*
+  Fetch with configurable immediate retries.
+  - retries parameter:
+      number (0,1,2,...) => that many immediate retries (in addition to the first attempt)
+      Infinity => retry indefinitely until success (used for main number JSON files)
+*/
+async function fetchWithRetry(url, retries = 1) {
+  let attempt = 0;
+  while (true) {
+    try {
+      const r = await fetch(url);
+      if (!r.ok) throw new Error('fetch failed: ' + r.status);
+      return await r.text();
+    } catch (e) {
+      attempt++;
+      if (retries === Infinity) {
+        // immediate retry loop; continue to next iteration
+        await new Promise(res => setTimeout(res, 250)); // small backoff to avoid tight loop
+        continue;
+      }
+      if (attempt > retries) {
+        throw new Error('fetch failed after ' + attempt + ' attempts: ' + (e && e.message ? e.message : e));
+      }
+      // immediate retry once (or up to retries)
+      // small backoff to avoid hammering
+      await new Promise(res => setTimeout(res, 250));
+      continue;
+    }
+  }
+}
+
+// Map remote filename to line name (e.g. 1.json -> line1)
+function lineFromFilename(fname) {
+  const m = String(fname).match(/(\d+)/);
+  if (!m) return null;
+  return 'line' + m[1];
+}
+
+// Format track mapping as requested
+function formatTrack(input) {
+  switch (String(input)) {
+    case "3": return 1;
+    case "03": return 1;
+    case "4": return 2;
+    case "04": return 2;
+    case "5 & 6": return 3;
+    case "5": return 3;
+    case "6": return 3;
+    case "0506": return 3;
+    case "0605": return 3;
+    case "05": return 3;
+    case "06": return 3;
+    case "7 & 8": return 4;
+    case "7": return 4;
+    case "8": return 4;
+    case "0708": return 4;
+    case "0807": return 4;
+    case "07": return 4;
+    case "08": return 4;
+    case "9 & 10": return 5;
+    case "9": return 5;
+    case "10": return 5;
+    case "0910": return 5;
+    case "1009": return 5;
+    case "09": return 5;
+    case "11 & 12": return 6;
+    case "11": return 6;
+    case "12": return 6;
+    case "1112": return 6;
+    case "1211": return 6;
+    case "13 & 14": return 7;
+    case "13": return 7;
+    case "14": return 7;
+    case "1314": return 7;
+    case "1413": return 7;
+    case "15 & 16": return 8;
+    case "15": return 8;
+    case "16": return 8;
+    case "1516": return 8;
+    case "1615": return 8;
+    case "17 & 18": return 9;
+    case "17": return 9;
+    case "18": return 9;
+    case "1718": return 9;
+    case "1817": return 9;
+    case "19 & 20": return 10;
+    case "19": return 10;
+    case "20": return 10;
+    case "1920": return 10;
+    case "2019": return 10;
+    case "21": return 11;
+    default: return input;
+  }
+}
+
+ // Build entries for a parsed schedule object: look for any stop with name "Union Station"
+ // and use its schDeparture and schTrack (ignore missing or "-"). Use trip.tripNumber as id.
+ function entriesFromParsed(parsed) {
+   const out = [];
+   if (!parsed || !parsed.commitmentTrip || !Array.isArray(parsed.commitmentTrip)) return out;
+   for (const trip of parsed.commitmentTrip) {
+     if (!trip || !Array.isArray(trip.stop)) continue;
+     for (const stop of trip.stop) {
+       if (!stop || stop.name !== 'Union Station') continue;
+       const timeRaw = stop.schDeparture || stop.schArrival;
+       const trackRaw = stop.schTrack;
+       if (!timeRaw) continue;
+       if (!trackRaw || trackRaw === '-' ) continue;
+       const gate = formatTrack(trackRaw);
+       if (!gate) continue;
+       const time = String(timeRaw).replace(':','');
+       out.push({ time, gate: gate, id: String(trip && trip.tripNumber ? trip.tripNumber : '') });
+       // if multiple Union Station stops exist in same trip we still collect them
+     }
+   }
+   return out;
+ }
+const lineIndexes = [1,9,6,3,7,5,2,8]
+async function build() {
+  const files = ['https://www.gotracker.ca/gotracker/mobile/proxy/web/Schedule/Today/Corridor/Lakeshore%20West','https://www.gotracker.ca/gotracker/mobile/proxy/web/Schedule/Today/Corridor/Lakeshore%20East','https://www.gotracker.ca/gotracker/mobile/proxy/web/Schedule/Today/Corridor/Barrie','https://www.gotracker.ca/gotracker/mobile/proxy/web/Schedule/Today/Corridor/Kitchener','https://www.gotracker.ca/gotracker/mobile/proxy/web/Schedule/Today/Corridor/Stouffville','https://www.gotracker.ca/gotracker/mobile/proxy/web/Schedule/Today/Corridor/Richmond%20Hill','https://www.gotracker.ca/gotracker/mobile/proxy/web/Schedule/Today/Corridor/Milton','https://www.gotracker.ca/gotracker/mobile/proxy/web/Schedule/Today/stops/equipmentmove'];
+  const result = {};
+  const rawFiles = {};
+  const rawNames = [1,9,6,3,7,5,2,8];
+  let index = 0;
+  for (const fname of files) {
+    const url = fname; // relative to project root
+    let text;
+    try {
+      // for the main number JSON files, retry unlimited times until success
+      text = await fetchWithRetry(url, Infinity);
+    } catch (e) {
+      throw new Error('Failed to fetch ' + fname + ': ' + (e && e.message ? e.message : e));
+    }
+    rawFiles[rawNames[index] + '.json'] = text;
+    let parsed;
+    try {
+      parsed = JSON.parse(text);
+    } catch (e) {
+      throw new Error('JSON parse error for ' + fname + ': ' + (e && e.message ? e.message : e));
+    }
+    const line = 'line' + lineIndexes[index];
+    index++;
+    if (!line) continue;
+    const entries = entriesFromParsed(parsed, fname.replace('.json',''));
+    if (entries.length === 0) continue;
+    if (!result[line]) result[line] = [];
+    result[line].push(...entries);
+    // sort each line by time as we go for stable output
+    result[line].sort((a,b)=> a.time.localeCompare(b.time));
+  }
+  return { result, rawFiles };
+}
+
+function minify(obj) { return JSON.stringify(obj); }
+
+function createDownloadLink(filename, content) {
+  const blob = new Blob([content],{type:'application/json'});
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.textContent = filename;
+  a.className = 'download';
+  return a;
+}
+
+let latestRawFiles = null;
+
+document.getElementById('run').addEventListener('click', async ()=>{
+  const outEl = document.getElementById('out');
+  const filesEl = document.getElementById('files');
+  outEl.value = '';
+  filesEl.innerHTML = '';
+  latestRawFiles = null;
+  document.getElementById('zip').disabled = true;
+  try {
+    const generated = await build();
+    const res = generated.result;
+    latestRawFiles = generated.rawFiles;
+    document.getElementById('zip').disabled = false;
+    const min = minify(res);
+    outEl.value = min;
+    for (const k of Object.keys(res)) {
+      const a = createDownloadLink(`${k}.json`, minify(res[k]));
+      filesEl.appendChild(a);
+    }
+  } catch (e) {
+    outEl.value = 'Error: ' + (e && e.message ? e.message : String(e));
+  }
+});
+
+function crc32(bytes) {
+  let crc = 0xffffffff;
+  for (const byte of bytes) {
+    crc ^= byte;
+    for (let bit = 0; bit < 8; bit++) crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function makeZip(entries) {
+  const encoder = new TextEncoder();
+  const localParts = [];
+  const centralParts = [];
+  let offset = 0;
+  const u16 = (view, at, value) => view.setUint16(at, value, true);
+  const u32 = (view, at, value) => view.setUint32(at, value >>> 0, true);
+  const stamp = new Date();
+  const dosTime = (stamp.getHours() << 11) | (stamp.getMinutes() << 5) | Math.floor(stamp.getSeconds() / 2);
+  const dosDate = ((stamp.getFullYear() - 1980) << 9) | ((stamp.getMonth() + 1) << 5) | stamp.getDate();
+  for (const entry of entries) {
+    const name = encoder.encode(entry.name);
+    const data = encoder.encode(entry.content);
+    const crc = crc32(data);
+    const local = new Uint8Array(30 + name.length);
+    const lv = new DataView(local.buffer);
+    u32(lv, 0, 0x04034b50); u16(lv, 4, 20); u16(lv, 6, 0x0800);
+    u16(lv, 8, 0); u16(lv, 10, dosTime); u16(lv, 12, dosDate);
+    u32(lv, 14, crc); u32(lv, 18, data.length); u32(lv, 22, data.length);
+    u16(lv, 26, name.length); u16(lv, 28, 0); local.set(name, 30);
+    localParts.push(local, data);
+    const central = new Uint8Array(46 + name.length);
+    const cv = new DataView(central.buffer);
+    u32(cv, 0, 0x02014b50); u16(cv, 4, 20); u16(cv, 6, 20);
+    u16(cv, 8, 0x0800); u16(cv, 10, 0); u16(cv, 12, dosTime); u16(cv, 14, dosDate);
+    u32(cv, 16, crc); u32(cv, 20, data.length); u32(cv, 24, data.length);
+    u16(cv, 28, name.length); u16(cv, 30, 0); u16(cv, 32, 0);
+    u16(cv, 34, 0); u16(cv, 36, 0); u32(cv, 38, 0); u32(cv, 42, offset);
+    central.set(name, 46); centralParts.push(central);
+    offset += local.length + data.length;
+  }
+  const centralSize = centralParts.reduce((sum, part) => sum + part.length, 0);
+  const end = new Uint8Array(22);
+  const ev = new DataView(end.buffer);
+  u32(ev, 0, 0x06054b50); u16(ev, 4, 0); u16(ev, 6, 0);
+  u16(ev, 8, entries.length); u16(ev, 10, entries.length);
+  u32(ev, 12, centralSize); u32(ev, 16, offset); u16(ev, 20, 0);
+  return new Blob([...localParts, ...centralParts, end], { type: 'application/zip' });
+}
+
+document.getElementById('zip').addEventListener('click', ()=>{
+  if (!latestRawFiles) return;
+  const entries = Object.entries(latestRawFiles).map(([name, content]) => ({ name, content }));
+  entries.push({ name: 'gates.json', content: document.getElementById('out').value });
+  const url = URL.createObjectURL(makeZip(entries));
+  const link = document.createElement('a');
+  link.href = url; link.download = 'gates-data.zip'; link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+});
+
+document.getElementById('copy').addEventListener('click', async ()=>{
+  const t = document.getElementById('out').value;
+  if (!t) return;
+  try { await navigator.clipboard.writeText(t); } catch(e){ }
+});
+</script>
+</body>
+</html>
+
