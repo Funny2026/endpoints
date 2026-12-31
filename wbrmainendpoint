@@ -319,8 +319,35 @@
       let isCompress2 = false;
       let generationLog = "";
 
-      function EIQ(e){let t=e.split('"'),n=[];for(let o=0;o<t.length;o++)o%2==0?n.push(t[o]):n.push(unicodeEncode(t[o]));return n.join("")}
-
+      function EIQ(e){let t=e.split('"'),n=[];for(let o=0;o<t.length;o++)o%2==0?n.push(t[o]):n.push(WBREEncode(t[o]));return n.join("")}
+      const excluded = cp => cp === 5760 || (cp >= 8192 && cp <= 8202) || cp === 8232 || cp === 8233 || cp === 8239 || cp === 8287 || (cp >= 9728 && cp <= 10175) || cp === 12288 || (cp >= 55296 && cp <= 57343) || cp === 65279;
+      const alphabet = [];
+      for (let cp = 0xA1; cp <= 0xFFFD; cp++) if (!excluded(cp)) alphabet.push(cp);
+      const indices = new Map(alphabet.map((cp, i) => [cp, i]));
+      const BASE96 = 96n;
+      const UNICODE_BASE = BigInt(alphabet.length);
+      // Change either constant to 'right-to-left' to reverse that side's evaluation.
+      const BASE96_INPUT_ORDER = 'left-to-right';
+      const UNICODE_OUTPUT_ORDER = 'left-to-right';
+      function WBREEncode(text) {
+        let prepared = '';
+        for (let i = 0; i < text.length; i++) {
+          const unit = text.charCodeAt(i);
+          if (unit === 0x5C) prepared += '\\\\';
+          else prepared += unit >= 0x20 && unit <= 0x7E ? text[i] : '\\u' + unit.toString(16).toUpperCase().padStart(4, '0');
+        }
+        let digits = Array.from(prepared, ch => ch.charCodeAt(0) - 0x1F);
+        if (BASE96_INPUT_ORDER === 'right-to-left') digits.reverse();
+        let value = 0n;
+        for (const digit of digits) value = value * BASE96 + BigInt(digit);
+        const unicodeDigits = [];
+        while (value > 0n) {
+          unicodeDigits.push(Number(value % UNICODE_BASE));
+          value /= UNICODE_BASE;
+        }
+        if (UNICODE_OUTPUT_ORDER === 'left-to-right') unicodeDigits.reverse();
+        return unicodeDigits.map(index => String.fromCodePoint(alphabet[index])).join('');
+      }
       function unicodeEncode(input) {
         const padding = '\u0000';
         let encoded = '';
