@@ -489,14 +489,14 @@
         let guess1EIQstring;
         let guess2EIQstring;
         if (isCompress1) {
-          guess1 = unicodeEncode(guess1Raw);
+          guess1 = WBREEncode(guess1Raw);
           guess1EIQstring = guess1Raw;
         } else {
           guess1 = EIQ(guess1Raw);
           guess1EIQstring = guess1Raw.replace(/"/g,"");
         }
         if (isCompress2) {
-          guess2 = unicodeEncode(guess2Raw);
+          guess2 = WBREEncode(guess2Raw);
           guess2EIQstring = guess2Raw;
         } else {
           guess2 = EIQ(guess2Raw);
